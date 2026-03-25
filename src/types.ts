@@ -1,0 +1,324 @@
+/**
+ * Monitoring types and interfaces
+ */
+
+// Health check types
+export type HealthStatus = 'healthy' | 'degraded' | 'unhealthy';
+
+export interface HealthCheck {
+  name: string;
+  status: HealthStatus;
+  message?: string;
+  duration?: number;
+  timestamp: number;
+  details?: Record<string, any>;
+}
+
+export interface ServiceHealth {
+  service: string;
+  status: HealthStatus;
+  version?: string;
+  uptime?: number;
+  timestamp: number;
+  checks: HealthCheck[];
+  dependencies?: DependencyHealth[];
+}
+
+export interface DependencyHealth {
+  name: string;
+  type: 'database' | 'api' | 'service' | 'queue' | 'storage';
+  status: HealthStatus;
+  message?: string;
+  latency?: number;
+}
+
+// Metrics types
+export interface MetricPoint {
+  name: string;
+  value: number;
+  unit: MetricUnit;
+  timestamp: number;
+  tags?: Record<string, string>;
+  type: MetricType;
+}
+
+export type MetricType = 'counter' | 'gauge' | 'histogram' | 'summary';
+export type MetricUnit = 'count' | 'milliseconds' | 'seconds' | 'bytes' | 'percent' | 'requests' | 'dollars';
+
+export interface MetricsSummary {
+  service: string;
+  period: {
+    start: number;
+    end: number;
+  };
+  metrics: {
+    requests: {
+      total: number;
+      success: number;
+      error: number;
+      rate: number;
+    };
+    latency: {
+      p50: number;
+      p95: number;
+      p99: number;
+      avg: number;
+    };
+    errors: {
+      total: number;
+      rate: number;
+      byType: Record<string, number>;
+    };
+  };
+}
+
+// Logging types
+export type LogLevel = 'debug' | 'info' | 'warn' | 'error' | 'fatal';
+
+export interface LogEntry {
+  timestamp: number;
+  level: LogLevel;
+  service: string;
+  message: string;
+  context?: LogContext;
+  error?: ErrorDetails;
+  metadata?: Record<string, any>;
+}
+
+export interface LogContext {
+  workflowId?: string;
+  executionId?: string;
+  stepId?: string;
+  tenantId?: string;
+  userId?: string;
+  requestId?: string;
+  traceId?: string;
+  spanId?: string;
+}
+
+export interface ErrorDetails {
+  name: string;
+  message: string;
+  stack?: string;
+  code?: string;
+  type?: string;
+  cause?: ErrorDetails;
+}
+
+// Tracing types
+export interface TraceSpan {
+  traceId: string;
+  spanId: string;
+  parentSpanId?: string;
+  operationName: string;
+  service: string;
+  startTime: number;
+  endTime?: number;
+  duration?: number;
+  status: SpanStatus;
+  attributes?: Record<string, any>;
+  events?: SpanEvent[];
+  links?: SpanLink[];
+}
+
+export type SpanStatus = 'ok' | 'error' | 'cancelled';
+
+export interface SpanEvent {
+  name: string;
+  timestamp: number;
+  attributes?: Record<string, any>;
+}
+
+export interface SpanLink {
+  traceId: string;
+  spanId: string;
+  attributes?: Record<string, any>;
+}
+
+// Monitoring configuration
+export interface MonitoringConfig {
+  service: string;
+  version: string;
+  environment: string;
+  sampling?: {
+    traces?: number; // 0-1, percentage of traces to sample
+    metrics?: number; // 0-1, percentage of metrics to sample
+  };
+  export?: {
+    endpoint?: string;
+    headers?: Record<string, string>;
+    batchSize?: number;
+    flushInterval?: number;
+  };
+  healthCheck?: {
+    enabled: boolean;
+    interval?: number;
+    timeout?: number;
+    dependencies?: DependencyConfig[];
+  };
+}
+
+export interface DependencyConfig {
+  name: string;
+  type: DependencyHealth['type'];
+  url?: string;
+  timeout?: number;
+  critical?: boolean;
+}
+
+// Analytics types
+export interface AnalyticsEvent {
+  name: string;
+  timestamp: number;
+  properties?: Record<string, any>;
+  userId?: string;
+  sessionId?: string;
+  context?: AnalyticsContext;
+}
+
+export interface AnalyticsContext {
+  app?: {
+    name: string;
+    version: string;
+  };
+  device?: {
+    type: string;
+    model?: string;
+  };
+  location?: {
+    country?: string;
+    region?: string;
+    city?: string;
+  };
+  referrer?: string;
+  userAgent?: string;
+}
+
+// Dashboard types
+export interface DashboardData {
+  timestamp: number;
+  services: ServiceDashboard[];
+  workflows: WorkflowDashboard;
+  alerts: Alert[];
+  metrics: MetricsSummary[];
+}
+
+export interface ServiceDashboard {
+  name: string;
+  health: ServiceHealth;
+  metrics: {
+    requestRate: number;
+    errorRate: number;
+    avgLatency: number;
+    activeConnections?: number;
+  };
+  recentErrors?: ErrorDetails[];
+}
+
+export interface WorkflowDashboard {
+  active: number;
+  completed: number;
+  failed: number;
+  averageDuration: number;
+  byStatus: Record<string, number>;
+  topWorkflows: {
+    id: string;
+    name: string;
+    executions: number;
+    successRate: number;
+    avgDuration: number;
+  }[];
+}
+
+export interface Alert {
+  id: string;
+  level: 'info' | 'warning' | 'critical';
+  service: string;
+  message: string;
+  timestamp: number;
+  resolved?: boolean;
+  metadata?: Record<string, any>;
+}
+
+// SLI/SLO Types
+export interface SLI {
+  name: string;
+  description: string;
+  query: string;
+  unit: string;
+  goodEvents: number;
+  totalEvents: number;
+  timestamp: number;
+  tags?: Record<string, string>;
+}
+
+export interface SLO {
+  id: string;
+  name: string;
+  description: string;
+  sli: string; // SLI name
+  target: number; // Target percentage (0-100)
+  timeWindow: {
+    type: 'rolling' | 'calendar';
+    duration: number; // in seconds
+  };
+  alerting: {
+    errorBudget: number; // percentage of budget before alerting
+    channels: string[];
+  };
+  tags?: Record<string, string>;
+}
+
+export interface SLOStatus {
+  slo: SLO;
+  current: number; // Current SLI value
+  target: number; // Target value
+  errorBudget: {
+    total: number;
+    consumed: number;
+    remaining: number;
+    percentage: number;
+  };
+  timeWindow: {
+    start: number;
+    end: number;
+  };
+  status: 'healthy' | 'warning' | 'critical';
+  timestamp: number;
+}
+
+// Alert Management Types
+export interface AlertRule {
+  id: string;
+  name: string;
+  description: string;
+  condition: {
+    metric: string;
+    operator: 'gt' | 'lt' | 'gte' | 'lte' | 'eq' | 'ne';
+    threshold: number;
+    duration: number; // seconds
+  };
+  severity: 'info' | 'warning' | 'critical';
+  channels: string[];
+  tags?: Record<string, string>;
+  enabled: boolean;
+}
+
+export interface AlertChannel {
+  id: string;
+  name: string;
+  type: 'webhook' | 'email' | 'slack' | 'pagerduty';
+  config: Record<string, any>;
+  enabled: boolean;
+}
+
+export interface AlertIncident {
+  id: string;
+  rule: AlertRule;
+  status: 'firing' | 'resolved';
+  startTime: number;
+  endTime?: number;
+  value: number;
+  message: string;
+  metadata?: Record<string, any>;
+}

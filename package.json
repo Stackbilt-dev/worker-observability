@@ -1,0 +1,49 @@
+{
+  "name": "@stackbilt/worker-observability",
+  "version": "0.1.0",
+  "description": "Edge-native observability for Cloudflare Workers. Health checks, structured logging, metrics, tracing, SLI/SLO monitoring, and alerting.",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist",
+    "src",
+    "LICENSE",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsc --watch",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src --ext .ts",
+    "test": "vitest",
+    "prepublishOnly": "npm run build"
+  },
+  "keywords": [
+    "cloudflare-workers",
+    "observability",
+    "monitoring",
+    "health-check",
+    "metrics",
+    "logging",
+    "tracing",
+    "sli",
+    "slo",
+    "alerting",
+    "edge",
+    "serverless"
+  ],
+  "author": "Kurt Overmier <kurt@stackbilt.dev>",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Stackbilt-dev/worker-observability.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Stackbilt-dev/worker-observability/issues"
+  },
+  "homepage": "https://github.com/Stackbilt-dev/worker-observability#readme",
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20241230.0",
+    "typescript": "^5.3.2"
+  }
+}
