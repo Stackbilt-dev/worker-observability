@@ -5,3 +5,8 @@ dist/
 .dev.vars
 .env
 .DS_Store
+# cc-taskrunner worktree protection
+C:*
+node_modules/
+.pnpm-store/
+__pycache__/
