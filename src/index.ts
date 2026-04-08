@@ -212,9 +212,14 @@ export function createMonitoring(config: {
   ) : null;
 
   if (alertManager) {
-    // Register standard alert rules
+    // Register standard alert rules, filtering out SLI-backed metrics when
+    // SLO monitoring is disabled — those rules would never fire (no data source).
     const standardAlerts = createStandardAlerts(config.service);
-    standardAlerts.forEach(alert => alertManager.registerRule(alert));
+    const SLI_METRICS = new Set(['availability']);
+    const activeAlerts = sliMonitor
+      ? standardAlerts
+      : standardAlerts.filter(r => !SLI_METRICS.has(r.condition.metric));
+    activeAlerts.forEach(alert => alertManager.registerRule(alert));
   }
 
   return {
