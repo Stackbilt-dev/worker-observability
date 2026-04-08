@@ -151,11 +151,24 @@ export class MetricsCollector {
   private gauges: Map<string, number> = new Map();
   private histograms: Map<string, number[]> = new Map();
   private flushTimer?: ReturnType<typeof setInterval>;
+  private observers: Array<(metric: MetricPoint) => void> = [];
 
   constructor(private options: MetricsCollectorOptions) {
     if (options.flushInterval) {
       this.startAutoFlush(options.flushInterval);
     }
+  }
+
+  /**
+   * Subscribe to every metric point as it is recorded.
+   * Used by AlertManager to populate its evaluation cache.
+   */
+  addObserver(fn: (metric: MetricPoint) => void): void {
+    this.observers.push(fn);
+  }
+
+  removeObserver(fn: (metric: MetricPoint) => void): void {
+    this.observers = this.observers.filter(o => o !== fn);
   }
 
   /**
@@ -348,6 +361,7 @@ export class MetricsCollector {
 
   private record(metric: MetricPoint): void {
     this.buffer.push(metric);
+    this.observers.forEach(fn => fn(metric));
 
     if (this.options.batchSize && this.buffer.length >= this.options.batchSize) {
       this.flush().catch(console.error);

@@ -19,13 +19,32 @@ export class AlertManager {
   private incidents: Map<string, AlertIncident> = new Map();
   private evaluationTimer?: ReturnType<typeof setInterval>;
   private metricCache: Map<string, MetricPoint[]> = new Map();
+  // Stored so we can unsubscribe cleanly in stop()
+  private readonly metricObserver: (metric: MetricPoint) => void;
 
   constructor(
     private metrics: MetricsCollector,
     private context: AlertContext,
-    private evaluationInterval: number = 60000 // 1 minute
+    private evaluationInterval: number = 60000, // 1 minute
+    /** Rolling window retained in cache. Defaults to 10 min — covers the longest standard alert duration. */
+    private windowMs: number = 600_000
   ) {
+    this.metricObserver = (metric: MetricPoint) => this.onMetricRecorded(metric);
+    this.metrics.addObserver(this.metricObserver);
     this.startEvaluation();
+  }
+
+  /**
+   * Feed incoming metric points into the evaluation cache, trimming to the rolling window.
+   */
+  private onMetricRecorded(metric: MetricPoint): void {
+    const points = this.metricCache.get(metric.name) ?? [];
+    points.push(metric);
+    const cutoff = Date.now() - this.windowMs;
+    // Trim from the front — points arrive in chronological order
+    let i = 0;
+    while (i < points.length && points[i].timestamp < cutoff) i++;
+    this.metricCache.set(metric.name, i > 0 ? points.slice(i) : points);
   }
 
   /**
@@ -59,6 +78,7 @@ export class AlertManager {
       clearInterval(this.evaluationTimer);
       this.evaluationTimer = undefined;
     }
+    this.metrics.removeObserver(this.metricObserver);
   }
 
   /**
@@ -110,9 +130,7 @@ export class AlertManager {
    * Get metric values for a time window
    */
   private async getMetricValues(metricName: string, startTime: number, endTime: number): Promise<number[]> {
-    // In a real implementation, this would query the metrics storage
-    // For now, we'll simulate with cached metrics
-    const cached = this.metricCache.get(metricName) || [];
+    const cached = this.metricCache.get(metricName) ?? [];
     return cached
       .filter(m => m.timestamp >= startTime && m.timestamp <= endTime)
       .map(m => m.value);
