@@ -3,12 +3,20 @@
  */
 
 import type { LogLevel, LogEntry, LogContext, ErrorDetails } from './types';
+import type { Redactor } from './redact';
 
 export interface LoggerOptions {
   service: string;
   minLevel?: LogLevel;
   context?: LogContext;
   output?: LogOutput;
+  /**
+   * Optional Redactor applied to every log entry's metadata, context,
+   * and error details before they reach the output. Typically passed
+   * in via `createMonitoring({ redaction })` so that a single Redactor
+   * instance is shared across Logger, Tracer, and the exporter.
+   */
+  redactor?: Redactor;
 }
 
 export interface LogOutput {
@@ -79,10 +87,12 @@ export class Logger {
 
   private minLevelValue: number;
   private output: LogOutput;
+  private redactor: Redactor | null;
 
   constructor(private options: LoggerOptions) {
     this.minLevelValue = Logger.levels[options.minLevel || 'info'];
     this.output = options.output || new JSONOutput();
+    this.redactor = options.redactor ?? null;
   }
 
   debug(message: string, metadata?: Record<string, any>): void {
@@ -134,7 +144,12 @@ export class Logger {
       metadata
     };
 
-    this.output.write(entry);
+    // Redact metadata, context, and error details before handing off
+    // to the output. The top-level `message` string is left untouched —
+    // that's caller-controlled intent.
+    const safe = this.redactor ? this.redactor.redact(entry) : entry;
+
+    this.output.write(safe);
   }
 
   private extractErrorDetails(error?: Error | ErrorDetails): ErrorDetails | undefined {

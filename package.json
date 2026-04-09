@@ -1,6 +1,6 @@
 {
   "name": "@stackbilt/worker-observability",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Edge-native observability for Cloudflare Workers. Health checks, structured logging, metrics, tracing, SLI/SLO monitoring, and alerting.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -45,6 +45,7 @@
   "homepage": "https://github.com/Stackbilt-dev/worker-observability#readme",
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20241230.0",
-    "typescript": "^5.3.2"
+    "typescript": "^5.3.2",
+    "vitest": "^3.2.4"
   }
 }

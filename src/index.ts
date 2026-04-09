@@ -114,8 +114,11 @@ export type {
 export { StackbiltCloudExporter } from './stackbilt-exporter';
 export type { StackbiltExporterOptions } from './stackbilt-exporter';
 
+// Export redaction utilities
+export { Redactor, createRedactor, DEFAULT_REDACTION_PATTERNS, DEFAULT_KEEP_LIST } from './redact';
+
 // Local imports for convenience functions
-import type { LogLevel } from './types';
+import type { LogLevel, RedactionConfig } from './types';
 import { Logger, createLogger, CloudflareAnalyticsOutput, JSONOutput, requestLogger } from './logger';
 import { MetricsCollector, CloudflareAnalyticsExporter, ConsoleExporter, DatadogMetricsExporter, BusinessMetrics, metricsMiddleware } from './metrics';
 import { Tracer, CloudflareTraceExporter, ConsoleTraceExporter, tracingMiddleware } from './tracing';
@@ -124,6 +127,7 @@ import { HealthChecker, HealthAggregator } from './health';
 import { SLIMonitor, AvailabilitySLI, LatencySLI, ErrorRateSLI, createStandardSLOs } from './sli-monitor';
 import { AlertManager, createStandardAlerts } from './alert-manager';
 import { StackbiltCloudExporter } from './stackbilt-exporter';
+import { Redactor } from './redact';
 
 // Convenience functions for quick setup
 
@@ -153,7 +157,32 @@ export function createMonitoring(config: {
     flushInterval?: number;
     maxBatchSize?: number;
   };
+  /**
+   * Redaction of sensitive fields in logs, traces, and metric tags.
+   * Enabled by default with the DEFAULT_REDACTION_PATTERNS deny-list
+   * (authorization, cookie, token, secret, password, api key, session,
+   * and common PII email fields). A single Redactor instance is built
+   * here and shared across Logger, Tracer, and StackbiltCloudExporter.
+   *
+   * To opt out entirely (NOT RECOMMENDED in production):
+   *   createMonitoring({ ..., redaction: { enabled: false } })
+   *
+   * To extend the deny-list with service-specific sensitive fields:
+   *   createMonitoring({
+   *     ...,
+   *     redaction: {
+   *       patterns: [/^x-stripe-signature$/i],
+   *       fieldNames: ['stripe_customer_id'],
+   *     },
+   *   })
+   */
+  redaction?: RedactionConfig;
 }) {
+  // Build a single Redactor instance — shared across Logger, Tracer,
+  // and StackbiltCloudExporter so redaction is consistent and cheap.
+  // Secure-by-default: redaction is enabled unless explicitly disabled.
+  const redactor = new Redactor(config.redaction ?? {});
+
   // If stackbilt hosted backend is configured, use the unified exporter
   // for all three signal types (metrics + spans + logs).
   const stackbiltExporter = config.stackbilt
@@ -163,6 +192,7 @@ export function createMonitoring(config: {
         token: config.stackbilt.token,
         flushInterval: config.stackbilt.flushInterval,
         maxBatchSize: config.stackbilt.maxBatchSize,
+        redactor,
       })
     : null;
 
@@ -174,7 +204,8 @@ export function createMonitoring(config: {
       ? stackbiltExporter
       : config.analyticsEngine
         ? new CloudflareAnalyticsOutput(config.analyticsEngine, 'logs')
-        : new JSONOutput()
+        : new JSONOutput(),
+    redactor,
   });
 
   // Create metrics collector — prefer stackbilt exporter when configured
@@ -204,7 +235,8 @@ export function createMonitoring(config: {
           ? stackbiltExporter
           : config.analyticsEngine
             ? new CloudflareTraceExporter(config.analyticsEngine, 'traces')
-            : new ConsoleTraceExporter()
+            : new ConsoleTraceExporter(),
+        redactor,
       })
     : null;
 

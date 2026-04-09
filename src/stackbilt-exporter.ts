@@ -27,6 +27,7 @@ import type {
 import type { MetricsExporter } from './metrics';
 import type { SpanExporter } from './tracing';
 import type { LogOutput } from './logger';
+import type { Redactor } from './redact';
 
 export interface StackbiltExporterOptions {
   /** Service name — written to every ingested record */
@@ -46,6 +47,14 @@ export interface StackbiltExporterOptions {
   maxBatchBytes?: number;
   /** Called on ingest errors (for observability of the observability layer) */
   onError?: (err: Error) => void;
+  /**
+   * Optional final-pass Redactor applied to the entire outbound
+   * payload just before the HTTPS POST. This is a belt-and-suspenders
+   * guarantee: even if Logger/Tracer redaction is misconfigured,
+   * nothing sensitive reaches stackbilder.com/observe. Typically
+   * wired automatically by `createMonitoring({ redaction })`.
+   */
+  redactor?: Redactor;
 }
 
 interface IngestPayload {
@@ -77,6 +86,7 @@ export class StackbiltCloudExporter implements MetricsExporter, SpanExporter, Lo
   private readonly maxBatchSize: number;
   private readonly maxBatchBytes: number;
   private readonly onError: (err: Error) => void;
+  private readonly redactor: Redactor | null;
 
   private flushPromise: Promise<void> | null = null;
   private backoffUntil = 0; // unix ms — skip flushes until this time after a 429/403
@@ -91,6 +101,7 @@ export class StackbiltCloudExporter implements MetricsExporter, SpanExporter, Lo
     this.maxBatchSize = opts.maxBatchSize ?? DEFAULT_MAX_BATCH_SIZE;
     this.maxBatchBytes = opts.maxBatchBytes ?? DEFAULT_MAX_BATCH_BYTES;
     this.onError = opts.onError ?? ((err) => console.error('[stackbilt-observe]', err.message));
+    this.redactor = opts.redactor ?? null;
   }
 
   /** MetricsExporter.export */
@@ -165,6 +176,11 @@ export class StackbiltCloudExporter implements MetricsExporter, SpanExporter, Lo
 
     if (hasData === 0) return;
 
+    // Final redaction pass before egress. Even if consumers forgot to
+    // configure Logger/Tracer redaction, this catches sensitive fields
+    // that slipped into span attributes, log metadata, or metric tags.
+    const safePayload = this.redactor ? this.redactor.redact(payload) : payload;
+
     try {
       const res = await fetch(this.endpoint, {
         method: 'POST',
@@ -172,7 +188,7 @@ export class StackbiltCloudExporter implements MetricsExporter, SpanExporter, Lo
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${this.token}`,
         },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(safePayload),
       });
 
       if (res.ok) return;

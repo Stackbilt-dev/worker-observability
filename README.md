@@ -273,6 +273,118 @@ alertManager.registerChannel({
 const firing = alertManager.getFiringIncidents();
 ```
 
+### Redaction
+
+Defense-in-depth redaction of sensitive fields in logs, traces, and metric payloads. **Enabled by default** with a deny-list of common credential and PII field name patterns so consumers can't accidentally exfiltrate secrets by forgetting to configure it.
+
+The default deny-list covers:
+
+- **HTTP credential headers**: `authorization`, `cookie`, `set-cookie`, `proxy-authorization`, `x-api-key`, `x-auth-token`, `x-csrf-token`
+- **Credential substrings**: any field name containing `token`, `secret`, `password`, `passwd`, `api_key`/`apiKey`/`api-key`, `bearer`, `credential`, `private_key`, `signing_key`, `pwd`
+- **Session identifiers**: exact `session`, `session_id`/`sessionId`, `session_token`/`sessionToken`
+- **Auth exact match**: `auth` (does NOT match `author`, `authentication_method`, etc.)
+- **PII email fields** (broad substring match): any field name containing `email` — catches `user_email`, `recipient_email`, `from_email`, `customer_email`, `contact_email`, `emailAddress`, etc. Paired with a **keep-list** that lets known-safe variants pass through: `email_verified`, `email_template_id`, `email_template`, `email_domain`, `email_provider`, `email_enabled`, `email_count`, `emails_sent`, `email_preferences`, `email_settings` (and the `emailVerified` camelCase)
+- **Client IP addresses** (GDPR personal data under Article 4(1)): `client_ip`/`clientIp`/`client-ip`, `remote_addr`/`remote_ip`/`remoteAddr`/`remoteIp`, `x-forwarded-for`, `x-real-ip`, `cf-connecting-ip`, `true-client-ip` (Cloudflare Spectrum/Akamai), `user_ip`/`userIp`
+
+Matching is case-insensitive. Only field **values** are replaced — field names remain visible so payload structure is preserved. The keep-list uses an **override** semantic: if a field name matches a keep pattern, it's never redacted, even if it also matches a deny pattern. This is how the broad `/email/i` can coexist with non-PII metadata like `email_verified`.
+
+#### Known limitation: value-level matching is not in scope
+
+The redactor operates on **field names**, not values. If your application interpolates secrets into free-form log messages, those secrets will not be caught. For example:
+
+```typescript
+// ❌ Leaks — the message string is not inspected
+logger.info(`Validated token ${token}`);
+
+// ✅ Safe — `token` is a separate field and matches the deny-list
+logger.info('Validated token', { token });
+```
+
+Use **structured logging** (separate message + metadata fields) so the redactor can actually see and mask sensitive values. Value-based redaction (regex-matching the contents of log messages for credit card numbers, UUIDs that look like tokens, etc.) is a significantly larger architectural question and is deliberately out of scope for this release.
+
+```typescript
+import { Redactor, createRedactor } from '@stackbilt/worker-observability';
+
+// Default: all common credential/PII fields redacted
+const r = new Redactor();
+r.redact({ headers: { authorization: 'Bearer abc' } });
+// → { headers: { authorization: '[REDACTED]' } }
+
+// Broad email match catches common variants
+r.redact({ user_email: 'a@b.co', recipient_email: 'c@d.co' });
+// → { user_email: '[REDACTED]', recipient_email: '[REDACTED]' }
+
+// Keep-list lets known-safe non-PII variants through
+r.redact({ email_verified: true, email_template_id: 'welcome' });
+// → { email_verified: true, email_template_id: 'welcome' }
+
+// Client IPs redacted by default (GDPR)
+r.redact({ client_ip: '1.2.3.4', 'cf-connecting-ip': '5.6.7.8' });
+// → { client_ip: '[REDACTED]', 'cf-connecting-ip': '[REDACTED]' }
+
+// Nested traversal + array walking
+r.redact({ users: [{ email: 'a@b.co', name: 'Alice' }] });
+// → { users: [{ email: '[REDACTED]', name: 'Alice' }] }
+
+// Extend the deny-list with service-specific sensitive fields
+const custom = new Redactor({
+  patterns: [/^x-stripe-signature$/i, /customer[-_]?id/i],
+  fieldNames: ['X-Internal-Audit-Token'],
+});
+
+// Extend the keep-list to let additional non-PII variants through
+const withKeep = new Redactor({
+  keepPatterns: [/^email_campaign$/i, /^email_events$/i],
+});
+
+// Custom replacement marker
+const masked = new Redactor({ replacement: '***' });
+
+// Opt out entirely (NOT recommended in production)
+const off = new Redactor({ enabled: false });
+
+// Use only custom patterns (no defaults, no keep-list)
+const onlyMine = new Redactor({
+  useDefaults: false,
+  patterns: [/^mysecret$/],
+});
+```
+
+#### Integration with `createMonitoring`
+
+When you use the `createMonitoring` factory, a single `Redactor` instance is built once and propagated to the `Logger`, `Tracer`, and `StackbiltCloudExporter` — so every signal pathway (log entry, span attribute, span event, metric tag, HTTPS egress payload) gets the same redaction policy.
+
+```typescript
+const monitoring = createMonitoring({
+  service: 'my-worker',
+  version: '1.0.0',
+  stackbilt: { token: env.STACKBILT_OBSERVE_TOKEN },
+  redaction: {
+    // Extend the defaults with worker-specific sensitive fields
+    patterns: [/^x-stripe-signature$/i],
+    fieldNames: ['oauth_state', 'csrf_nonce'],
+  },
+});
+```
+
+#### Defense-in-depth: `StackbiltCloudExporter` applies a final pass
+
+Even if you forget to pass a `Redactor` to Logger/Tracer, the `StackbiltCloudExporter` runs a final redaction pass on the full outbound payload just before the HTTPS POST. Layered safety:
+
+```
+Logger.log() ─┐
+Tracer.recordSpan() ─┼─ Redactor (per-signal)
+Metrics tags ─┘
+                    ↓
+          StackbiltCloudExporter.flush()
+                    ↓
+          Redactor (final egress pass) ← belt-and-suspenders
+                    ↓
+          POST stackbilder.com/api/observe/ingest
+```
+
+Per the OSS policy's "validate at boundaries" rule, redaction is enforced at both the signal-generation boundary and the egress boundary.
+
 ### HTML Dashboard
 
 Generate a self-contained HTML monitoring dashboard.
