@@ -99,7 +99,8 @@ export const DEFAULT_REDACTION_PATTERNS: ReadonlyArray<RegExp> = [
   /^remote[_-]?(addr|ip)$/i, // remote_addr, remote_ip, remoteAddr, remoteIp
   /^x-forwarded-for$/i,
   /^x-real-ip$/i,
-  /^cf-connecting-ip$/i,
+  /^cf-connecting-ip$/i,     // Cloudflare default
+  /^true-client-ip$/i,       // Cloudflare Spectrum / Akamai
   /^user[_-]?ip$/i,          // user_ip, userIp
 ];
 

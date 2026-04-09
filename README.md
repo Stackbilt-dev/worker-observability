@@ -284,7 +284,7 @@ The default deny-list covers:
 - **Session identifiers**: exact `session`, `session_id`/`sessionId`, `session_token`/`sessionToken`
 - **Auth exact match**: `auth` (does NOT match `author`, `authentication_method`, etc.)
 - **PII email fields** (broad substring match): any field name containing `email` — catches `user_email`, `recipient_email`, `from_email`, `customer_email`, `contact_email`, `emailAddress`, etc. Paired with a **keep-list** that lets known-safe variants pass through: `email_verified`, `email_template_id`, `email_template`, `email_domain`, `email_provider`, `email_enabled`, `email_count`, `emails_sent`, `email_preferences`, `email_settings` (and the `emailVerified` camelCase)
-- **Client IP addresses** (GDPR personal data under Article 4(1)): `client_ip`/`clientIp`/`client-ip`, `remote_addr`/`remote_ip`/`remoteAddr`/`remoteIp`, `x-forwarded-for`, `x-real-ip`, `cf-connecting-ip`, `user_ip`/`userIp`
+- **Client IP addresses** (GDPR personal data under Article 4(1)): `client_ip`/`clientIp`/`client-ip`, `remote_addr`/`remote_ip`/`remoteAddr`/`remoteIp`, `x-forwarded-for`, `x-real-ip`, `cf-connecting-ip`, `true-client-ip` (Cloudflare Spectrum/Akamai), `user_ip`/`userIp`
 
 Matching is case-insensitive. Only field **values** are replaced — field names remain visible so payload structure is preserved. The keep-list uses an **override** semantic: if a field name matches a keep pattern, it's never redacted, even if it also matches a deny pattern. This is how the broad `/email/i` can coexist with non-PII metadata like `email_verified`.
 

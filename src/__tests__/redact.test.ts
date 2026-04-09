@@ -151,6 +151,27 @@ describe('Redactor', () => {
       });
     });
 
+    it('redacts email_address / email_addr / primary_email (explicit common names)', () => {
+      // Aegis coordinator flagged these as "commonly logged" — already
+      // caught by the broad /email/i pattern, but asserting explicitly
+      // so nobody narrows the pattern later without noticing.
+      expect(r.redact({
+        email_address: 'a@b.co',
+        email_addr: 'c@d.co',
+        primary_email: 'e@f.co',
+        secondary_email: 'g@h.co',
+        work_email: 'i@j.co',
+        personal_email: 'k@l.co',
+      })).toEqual({
+        email_address: '[REDACTED]',
+        email_addr: '[REDACTED]',
+        primary_email: '[REDACTED]',
+        secondary_email: '[REDACTED]',
+        work_email: '[REDACTED]',
+        personal_email: '[REDACTED]',
+      });
+    });
+
     it('redacts camelCase variants (userEmail, recipientEmail)', () => {
       expect(r.redact({ userEmail: 'a@b.co', recipientEmail: 'c@d.co' })).toEqual({
         userEmail: '[REDACTED]',
@@ -228,15 +249,17 @@ describe('Redactor', () => {
       });
     });
 
-    it('redacts X-Forwarded-For / X-Real-IP / CF-Connecting-IP headers', () => {
+    it('redacts X-Forwarded-For / X-Real-IP / CF-Connecting-IP / True-Client-IP headers', () => {
       expect(r.redact({
         'x-forwarded-for': '1.2.3.4, 5.6.7.8',
         'x-real-ip': '9.10.11.12',
         'cf-connecting-ip': '13.14.15.16',
+        'true-client-ip': '17.18.19.20',
       })).toEqual({
         'x-forwarded-for': '[REDACTED]',
         'x-real-ip': '[REDACTED]',
         'cf-connecting-ip': '[REDACTED]',
+        'true-client-ip': '[REDACTED]',
       });
     });
 
