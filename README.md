@@ -273,6 +273,86 @@ alertManager.registerChannel({
 const firing = alertManager.getFiringIncidents();
 ```
 
+### Redaction
+
+Defense-in-depth redaction of sensitive fields in logs, traces, and metric payloads. **Enabled by default** with a deny-list of common credential and PII field name patterns so consumers can't accidentally exfiltrate secrets by forgetting to configure it.
+
+The default deny-list covers:
+
+- **HTTP credential headers**: `authorization`, `cookie`, `set-cookie`, `proxy-authorization`, `x-api-key`, `x-auth-token`, `x-csrf-token`
+- **Credential substrings**: any field name containing `token`, `secret`, `password`, `passwd`, `api_key`/`apiKey`/`api-key`, `bearer`, `credential`, `private_key`, `signing_key`, `pwd`
+- **Session identifiers**: exact `session`, `session_id`/`sessionId`, `session_token`/`sessionToken`
+- **Auth exact match**: `auth` (does NOT match `author`, `authentication_method`, etc.)
+- **PII email fields**: exact `email`, `email_address`/`emailAddress`/`email-address` (narrow by default — does NOT redact `email_verified` or `email_template_id`)
+
+Matching is case-insensitive. Only field **values** are replaced — field names remain visible so payload structure is preserved.
+
+```typescript
+import { Redactor, createRedactor } from '@stackbilt/worker-observability';
+
+// Default: all common credential/PII fields redacted
+const r = new Redactor();
+r.redact({ headers: { authorization: 'Bearer abc' } });
+// → { headers: { authorization: '[REDACTED]' } }
+
+// Nested traversal + array walking
+r.redact({ users: [{ email: 'a@b.co', name: 'Alice' }] });
+// → { users: [{ email: '[REDACTED]', name: 'Alice' }] }
+
+// Extend with service-specific sensitive fields
+const custom = new Redactor({
+  patterns: [/^x-stripe-signature$/i, /customer[-_]?id/i],
+  fieldNames: ['X-Internal-Audit-Token'],
+});
+
+// Custom replacement marker
+const masked = new Redactor({ replacement: '***' });
+
+// Opt out entirely (NOT recommended in production)
+const off = new Redactor({ enabled: false });
+
+// Use only custom patterns (no defaults)
+const onlyMine = new Redactor({
+  useDefaults: false,
+  patterns: [/^mysecret$/],
+});
+```
+
+#### Integration with `createMonitoring`
+
+When you use the `createMonitoring` factory, a single `Redactor` instance is built once and propagated to the `Logger`, `Tracer`, and `StackbiltCloudExporter` — so every signal pathway (log entry, span attribute, span event, metric tag, HTTPS egress payload) gets the same redaction policy.
+
+```typescript
+const monitoring = createMonitoring({
+  service: 'my-worker',
+  version: '1.0.0',
+  stackbilt: { token: env.STACKBILT_OBSERVE_TOKEN },
+  redaction: {
+    // Extend the defaults with worker-specific sensitive fields
+    patterns: [/^x-stripe-signature$/i],
+    fieldNames: ['oauth_state', 'csrf_nonce'],
+  },
+});
+```
+
+#### Defense-in-depth: `StackbiltCloudExporter` applies a final pass
+
+Even if you forget to pass a `Redactor` to Logger/Tracer, the `StackbiltCloudExporter` runs a final redaction pass on the full outbound payload just before the HTTPS POST. Layered safety:
+
+```
+Logger.log() ─┐
+Tracer.recordSpan() ─┼─ Redactor (per-signal)
+Metrics tags ─┘
+                    ↓
+          StackbiltCloudExporter.flush()
+                    ↓
+          Redactor (final egress pass) ← belt-and-suspenders
+                    ↓
+          POST stackbilder.com/api/observe/ingest
+```
+
+Per the OSS policy's "validate at boundaries" rule, redaction is enforced at both the signal-generation boundary and the egress boundary.
+
 ### HTML Dashboard
 
 Generate a self-contained HTML monitoring dashboard.

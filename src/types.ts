@@ -322,3 +322,53 @@ export interface AlertIncident {
   message: string;
   metadata?: Record<string, any>;
 }
+
+// ─── Redaction ───────────────────────────────────────────────
+
+/**
+ * Configuration for the Redactor. Redaction is ENABLED by default with
+ * a deny-list of common sensitive field name patterns (authorization,
+ * cookie, token, secret, password, api key, session, etc.). Consumers
+ * that forget to configure this still get safe-by-default behavior.
+ *
+ * See DEFAULT_REDACTION_PATTERNS in redact.ts for the full deny-list.
+ */
+export interface RedactionConfig {
+  /**
+   * Whether redaction is enabled. Default: true (secure by default).
+   * Set explicitly to false to opt out — NOT RECOMMENDED in production.
+   */
+  enabled?: boolean;
+
+  /**
+   * Additional regex patterns matched against field names
+   * (case-insensitive). Added to the defaults unless
+   * `useDefaults: false` is set.
+   */
+  patterns?: RegExp[];
+
+  /**
+   * Exact field names to redact (case-insensitive, regex-escaped).
+   * Useful when a regex feels overkill for a one-off field.
+   */
+  fieldNames?: string[];
+
+  /**
+   * Replacement string used in place of redacted values.
+   * Default: '[REDACTED]'.
+   */
+  replacement?: string;
+
+  /**
+   * Whether to include the default deny-list patterns.
+   * Default: true. Set to false to use ONLY custom patterns.
+   */
+  useDefaults?: boolean;
+
+  /**
+   * Maximum recursion depth when traversing nested objects.
+   * Prevents unbounded walks on cyclic structures.
+   * Default: 10.
+   */
+  maxDepth?: number;
+}

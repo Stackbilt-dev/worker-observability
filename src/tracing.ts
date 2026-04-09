@@ -8,11 +8,19 @@ import type {
   SpanEvent,
   SpanLink
 } from './types';
+import type { Redactor } from './redact';
 
 export interface TracerOptions {
   service: string;
   export?: SpanExporter;
   sampling?: number; // 0-1, percentage to sample
+  /**
+   * Optional Redactor applied to every recorded span's attributes and
+   * events before they reach the exporter. Typically passed in via
+   * `createMonitoring({ redaction })` so that a single Redactor
+   * instance is shared across Logger, Tracer, and the exporter.
+   */
+  redactor?: Redactor;
 }
 
 export interface SpanExporter {
@@ -155,8 +163,11 @@ export class Span {
 export class Tracer {
   private buffer: TraceSpan[] = [];
   private activeSpans: Map<string, Span> = new Map();
+  private redactor: Redactor | null;
 
-  constructor(private options: TracerOptions) {}
+  constructor(private options: TracerOptions) {
+    this.redactor = options.redactor ?? null;
+  }
 
   /**
    * Start a new trace
@@ -218,7 +229,12 @@ export class Tracer {
    * Record a completed span
    */
   recordSpan(span: TraceSpan): void {
-    this.buffer.push(span);
+    // Redact span attributes and event attributes before buffering.
+    // Applying here (rather than at export time) means spans held in
+    // the buffer are already safe, which limits PII exposure if the
+    // buffer is inspected via ctx.waitUntil or a debug endpoint.
+    const safe = this.redactor ? this.redactor.redact(span) : span;
+    this.buffer.push(safe);
     this.activeSpans.delete(span.spanId);
 
     // Export if buffer is getting large
