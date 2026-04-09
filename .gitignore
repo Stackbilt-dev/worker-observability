@@ -1,5 +1,12 @@
 node_modules/
-dist/
+# dist/ is committed so git-hosted consumers (workers pinning via
+# github:Stackbilt-dev/worker-observability#<sha>) don't need to run
+# the prepare script at install time. pnpm in strict mode does not
+# install devDependencies for git packages, so the `prepare: tsc`
+# hook fails silently and `dist/` is never created — breaking every
+# consumer that imports from this package. Commit dist/ directly so
+# the tarball shipped by git download is importable as-is.
+# dist/
 *.tsbuildinfo
 .wrangler/
 .dev.vars
