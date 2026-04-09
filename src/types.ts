@@ -348,6 +348,22 @@ export interface RedactionConfig {
   patterns?: RegExp[];
 
   /**
+   * Keep-list patterns that OVERRIDE the deny-list. If a field name
+   * matches any of these, it is NOT redacted even if it also matches
+   * a deny-list pattern.
+   *
+   * Primary use case: the default deny-list matches any field
+   * containing "email" (broad, GDPR-safe default) — the default
+   * keep-list allows known-safe metadata fields like `email_verified`
+   * and `email_template_id` through untouched. Consumers can extend
+   * this with their own non-PII fields that happen to share a
+   * sensitive-looking name.
+   *
+   * Added to the default keep-list unless `useDefaults: false` is set.
+   */
+  keepPatterns?: RegExp[];
+
+  /**
    * Exact field names to redact (case-insensitive, regex-escaped).
    * Useful when a regex feels overkill for a one-off field.
    */

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { Redactor, createRedactor, DEFAULT_REDACTION_PATTERNS } from '../redact';
+import { Redactor, createRedactor, DEFAULT_REDACTION_PATTERNS, DEFAULT_KEEP_LIST } from '../redact';
 
 describe('Redactor', () => {
   describe('default deny-list — HTTP credential headers', () => {
@@ -111,7 +111,7 @@ describe('Redactor', () => {
     });
   });
 
-  describe('default deny-list — PII email fields', () => {
+  describe('default deny-list — PII email fields (broad match + keep-list)', () => {
     const r = new Redactor();
 
     it('redacts exact email field', () => {
@@ -130,13 +130,133 @@ describe('Redactor', () => {
       });
     });
 
-    it('does NOT redact email_verified (non-PII boolean)', () => {
-      expect(r.redact({ email_verified: true })).toEqual({ email_verified: true });
+    it('redacts user_email / recipient_email / from_email / to_email / customer_email', () => {
+      // Broader match — these all contain the substring "email" and were
+      // leaking under the prior narrow match. Flagged by tarotscript review
+      // on PR #6 because edge-auth passes emails under several such names.
+      expect(r.redact({
+        user_email: 'a@b.co',
+        recipient_email: 'c@d.co',
+        from_email: 'e@f.co',
+        to_email: 'g@h.co',
+        customer_email: 'i@j.co',
+        contact_email: 'k@l.co',
+      })).toEqual({
+        user_email: '[REDACTED]',
+        recipient_email: '[REDACTED]',
+        from_email: '[REDACTED]',
+        to_email: '[REDACTED]',
+        customer_email: '[REDACTED]',
+        contact_email: '[REDACTED]',
+      });
     });
 
-    it('does NOT redact email_template_id (non-PII reference)', () => {
-      expect(r.redact({ email_template_id: 'tpl_123' })).toEqual({
+    it('redacts camelCase variants (userEmail, recipientEmail)', () => {
+      expect(r.redact({ userEmail: 'a@b.co', recipientEmail: 'c@d.co' })).toEqual({
+        userEmail: '[REDACTED]',
+        recipientEmail: '[REDACTED]',
+      });
+    });
+
+    it('keep-list: does NOT redact email_verified / emailVerified (non-PII boolean)', () => {
+      expect(r.redact({ email_verified: true, emailVerified: false })).toEqual({
+        email_verified: true,
+        emailVerified: false,
+      });
+    });
+
+    it('keep-list: does NOT redact email_template_id (non-PII reference)', () => {
+      expect(r.redact({ email_template_id: 'tpl_123', email_template: 'welcome' })).toEqual({
         email_template_id: 'tpl_123',
+        email_template: 'welcome',
+      });
+    });
+
+    it('keep-list: does NOT redact email_domain / email_provider (non-PII metadata)', () => {
+      expect(r.redact({ email_domain: 'example.com', email_provider: 'gmail' })).toEqual({
+        email_domain: 'example.com',
+        email_provider: 'gmail',
+      });
+    });
+
+    it('keep-list: does NOT redact email_count / emails_sent (non-PII counters)', () => {
+      expect(r.redact({ email_count: 42, emails_sent: 100 })).toEqual({
+        email_count: 42,
+        emails_sent: 100,
+      });
+    });
+
+    it('keep-list: does NOT redact email_enabled / email_preferences / email_settings', () => {
+      expect(r.redact({
+        email_enabled: true,
+        email_preferences: { frequency: 'daily' },
+        email_settings: { opt_in: true },
+      })).toEqual({
+        email_enabled: true,
+        email_preferences: { frequency: 'daily' },
+        email_settings: { opt_in: true },
+      });
+    });
+  });
+
+  describe('default deny-list — client IP addresses (GDPR PII)', () => {
+    const r = new Redactor();
+
+    it('redacts client_ip / clientIp / client-ip variants', () => {
+      expect(r.redact({
+        client_ip: '192.168.1.1',
+        clientIp: '10.0.0.1',
+        'client-ip': '172.16.0.1',
+      })).toEqual({
+        client_ip: '[REDACTED]',
+        clientIp: '[REDACTED]',
+        'client-ip': '[REDACTED]',
+      });
+    });
+
+    it('redacts remote_addr / remoteAddr / remote_ip / remoteIp', () => {
+      expect(r.redact({
+        remote_addr: '1.2.3.4',
+        remoteAddr: '5.6.7.8',
+        remote_ip: '9.10.11.12',
+        remoteIp: '13.14.15.16',
+      })).toEqual({
+        remote_addr: '[REDACTED]',
+        remoteAddr: '[REDACTED]',
+        remote_ip: '[REDACTED]',
+        remoteIp: '[REDACTED]',
+      });
+    });
+
+    it('redacts X-Forwarded-For / X-Real-IP / CF-Connecting-IP headers', () => {
+      expect(r.redact({
+        'x-forwarded-for': '1.2.3.4, 5.6.7.8',
+        'x-real-ip': '9.10.11.12',
+        'cf-connecting-ip': '13.14.15.16',
+      })).toEqual({
+        'x-forwarded-for': '[REDACTED]',
+        'x-real-ip': '[REDACTED]',
+        'cf-connecting-ip': '[REDACTED]',
+      });
+    });
+
+    it('redacts user_ip / userIp', () => {
+      expect(r.redact({ user_ip: '1.2.3.4', userIp: '5.6.7.8' })).toEqual({
+        user_ip: '[REDACTED]',
+        userIp: '[REDACTED]',
+      });
+    });
+
+    it('does NOT redact non-IP fields that contain "ip" substring', () => {
+      // Defensive: should not clobber fields like `script`, `recipient`, `typing`
+      expect(r.redact({
+        recipient: 'alice',
+        script: 'main.js',
+        typing: 'fast',
+      })).toEqual({
+        recipient: 'alice',
+        script: 'main.js',
+        typing: 'fast',
       });
     });
   });
@@ -292,7 +412,7 @@ describe('Redactor', () => {
       });
     });
 
-    it('useDefaults:false uses ONLY custom patterns', () => {
+    it('useDefaults:false uses ONLY custom patterns (and no keep-list)', () => {
       const r = new Redactor({ useDefaults: false, patterns: [/^mine$/] });
       expect(r.redact({ mine: 'a', authorization: 'b' })).toEqual({
         mine: '[REDACTED]',
@@ -313,6 +433,52 @@ describe('Redactor', () => {
         'a.b.c': '[REDACTED]',
         axbxc: 'false-match', // literal dot must not regex-match any char
       });
+    });
+  });
+
+  describe('configuration — keepPatterns (keep-list override)', () => {
+    it('custom keepPatterns prevent redaction of matched fields', () => {
+      // `email_events` would match /email/i but we explicitly keep it
+      const r = new Redactor({ keepPatterns: [/^email_events$/i] });
+      expect(r.redact({ email_events: [1, 2, 3], user_email: 'a@b.co' })).toEqual({
+        email_events: [1, 2, 3], // kept
+        user_email: '[REDACTED]', // still redacted
+      });
+    });
+
+    it('custom keepPatterns extend the default keep-list', () => {
+      const r = new Redactor({ keepPatterns: [/^email_campaign$/i] });
+      // Both the default keep entry and the custom one take effect
+      expect(r.redact({
+        email_verified: true, // default keep
+        email_campaign: 'promo', // custom keep
+        user_email: 'a@b.co', // redacted
+      })).toEqual({
+        email_verified: true,
+        email_campaign: 'promo',
+        user_email: '[REDACTED]',
+      });
+    });
+
+    it('useDefaults:false drops the default keep-list too', () => {
+      // Without default keep-list, email_verified falls through to
+      // custom deny patterns (here: /email/i)
+      const r = new Redactor({
+        useDefaults: false,
+        patterns: [/email/i],
+      });
+      expect(r.redact({ email_verified: true })).toEqual({
+        email_verified: '[REDACTED]',
+      });
+    });
+
+    it('keep-list wins over deny-list even when both match', () => {
+      const r = new Redactor({
+        patterns: [/^special$/i],
+        keepPatterns: [/^special$/i],
+      });
+      // Field matches both, keep wins
+      expect(r.redact({ special: 'value' })).toEqual({ special: 'value' });
     });
   });
 
@@ -371,6 +537,16 @@ describe('Redactor', () => {
       expect(Array.isArray(DEFAULT_REDACTION_PATTERNS)).toBe(true);
       expect(DEFAULT_REDACTION_PATTERNS.length).toBeGreaterThan(10);
       for (const p of DEFAULT_REDACTION_PATTERNS) {
+        expect(p).toBeInstanceOf(RegExp);
+      }
+    });
+  });
+
+  describe('DEFAULT_KEEP_LIST', () => {
+    it('is a readonly array of RegExp', () => {
+      expect(Array.isArray(DEFAULT_KEEP_LIST)).toBe(true);
+      expect(DEFAULT_KEEP_LIST.length).toBeGreaterThan(0);
+      for (const p of DEFAULT_KEEP_LIST) {
         expect(p).toBeInstanceOf(RegExp);
       }
     });

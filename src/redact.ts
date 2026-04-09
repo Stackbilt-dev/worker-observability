@@ -46,13 +46,18 @@ import type { RedactionConfig } from './types';
  *   - HTTP credential headers (authorization, cookie, x-api-key, etc.)
  *   - Credential-bearing field names (token, secret, password, api_key,
  *     session, bearer, credential, private_key, signing_key, pwd, auth)
- *   - PII email fields (email, email_address, emailAddress variants)
+ *   - PII email fields (any field containing "email" — paired with
+ *     DEFAULT_KEEP_LIST to let known-safe variants through)
+ *   - Client IP addresses (GDPR personal data under Article 4(1) when
+ *     combined with other identifying info — which is always, on an
+ *     auth/billing service)
  *
  * Intentionally broad. False positives (e.g., `tokenizer`, `author`)
  * are acceptable because redaction is a security boundary — better to
  * over-redact than leak. Consumers who need to log a sensitive-named
  * field explicitly can use `useDefaults: false` and provide their own
- * pattern list, or rename the field.
+ * pattern list, or rename the field, or add the field to
+ * `keepPatterns` to override a specific false positive.
  */
 export const DEFAULT_REDACTION_PATTERNS: ReadonlyArray<RegExp> = [
   // HTTP credential headers (exact match — these are never safe to log)
@@ -84,11 +89,41 @@ export const DEFAULT_REDACTION_PATTERNS: ReadonlyArray<RegExp> = [
   // Auth (exact only — avoid matching 'author', 'authentication_method' etc.)
   /^auth$/i,
 
-  // PII — narrow by default so non-PII fields like 'email_verified' and
-  // 'email_template_id' don't get clobbered. Consumers who want broader
-  // email redaction can add /email/i themselves.
-  /^email$/i,
-  /email[-_]?address/i,
+  // PII — email (broad substring match; keep-list below handles common
+  // non-PII variants like `email_verified` and `email_template_id`)
+  /email/i,
+
+  // PII — client IP addresses (GDPR Article 4(1) personal data).
+  // Covers common header, framework, and camelCase variants.
+  /^client[_-]?ip$/i,        // client_ip, client-ip, clientIp
+  /^remote[_-]?(addr|ip)$/i, // remote_addr, remote_ip, remoteAddr, remoteIp
+  /^x-forwarded-for$/i,
+  /^x-real-ip$/i,
+  /^cf-connecting-ip$/i,
+  /^user[_-]?ip$/i,          // user_ip, userIp
+];
+
+/**
+ * Default keep-list of field names that should pass through even when
+ * they match a deny-list pattern. Intended to prevent false positives
+ * on legitimate non-PII metadata that happens to share sensitive
+ * substrings (primarily around `email`).
+ *
+ * Add service-specific entries via `RedactionConfig.keepPatterns`.
+ */
+export const DEFAULT_KEEP_LIST: ReadonlyArray<RegExp> = [
+  // Non-PII email metadata — booleans, enums, reference IDs, counts
+  /^email_verified$/i,
+  /^emailVerified$/i,
+  /^email_template_id$/i,
+  /^email_template$/i,
+  /^email_domain$/i,
+  /^email_provider$/i,
+  /^email_enabled$/i,
+  /^email_count$/i,
+  /^emails_sent$/i,
+  /^email_preferences$/i,
+  /^email_settings$/i,
 ];
 
 const DEFAULT_REPLACEMENT = '[REDACTED]';
@@ -100,6 +135,7 @@ const DEFAULT_MAX_DEPTH = 10;
  */
 export class Redactor {
   private readonly patterns: ReadonlyArray<RegExp>;
+  private readonly keepPatterns: ReadonlyArray<RegExp>;
   private readonly replacement: string;
   private readonly maxDepth: number;
   private readonly enabled: boolean;
@@ -111,6 +147,7 @@ export class Redactor {
 
     const useDefaults = config.useDefaults !== false;
     const custom = config.patterns ?? [];
+    const customKeep = config.keepPatterns ?? [];
     const exactNames = (config.fieldNames ?? []).map(
       (n) => new RegExp(`^${escapeRegExp(n)}$`, 'i'),
     );
@@ -119,6 +156,11 @@ export class Redactor {
       ...(useDefaults ? DEFAULT_REDACTION_PATTERNS : []),
       ...custom,
       ...exactNames,
+    ];
+
+    this.keepPatterns = [
+      ...(useDefaults ? DEFAULT_KEEP_LIST : []),
+      ...customKeep,
     ];
   }
 
@@ -134,11 +176,18 @@ export class Redactor {
   }
 
   /**
-   * Check if a field name matches any deny-list pattern.
+   * Check if a field name matches any deny-list pattern, taking the
+   * keep-list into account. The keep-list overrides the deny-list:
+   * if a field matches a keep pattern, it is NOT considered sensitive
+   * even if it also matches a deny pattern.
+   *
    * Useful for callers who want to branch on sensitivity without
    * materializing a redacted copy.
    */
   isSensitive(fieldName: string): boolean {
+    // Keep-list wins over deny-list — this is how broad patterns like
+    // /email/i can coexist with non-PII fields like `email_verified`.
+    if (this.keepPatterns.some((p) => p.test(fieldName))) return false;
     return this.patterns.some((p) => p.test(fieldName));
   }
 

@@ -115,7 +115,7 @@ export { StackbiltCloudExporter } from './stackbilt-exporter';
 export type { StackbiltExporterOptions } from './stackbilt-exporter';
 
 // Export redaction utilities
-export { Redactor, createRedactor, DEFAULT_REDACTION_PATTERNS } from './redact';
+export { Redactor, createRedactor, DEFAULT_REDACTION_PATTERNS, DEFAULT_KEEP_LIST } from './redact';
 
 // Local imports for convenience functions
 import type { LogLevel, RedactionConfig } from './types';
