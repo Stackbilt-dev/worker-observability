@@ -17,7 +17,7 @@
     "lint": "eslint src --ext .ts",
     "test": "vitest",
     "prepublishOnly": "npm run build",
-    "prepare": "tsc"
+    "prepare": "node -e \"require('fs').existsSync('dist/index.js') || require('child_process').execSync('tsc', { stdio: 'inherit' })\""
   },
   "keywords": [
     "cloudflare-workers",
