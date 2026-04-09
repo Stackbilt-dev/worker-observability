@@ -110,6 +110,10 @@ export type {
   AlertContext
 } from './alert-manager';
 
+// Export hosted stackbilt.com ingest exporter
+export { StackbiltCloudExporter } from './stackbilt-exporter';
+export type { StackbiltExporterOptions } from './stackbilt-exporter';
+
 // Local imports for convenience functions
 import type { LogLevel } from './types';
 import { Logger, createLogger, CloudflareAnalyticsOutput, JSONOutput, requestLogger } from './logger';
@@ -119,6 +123,7 @@ import { InMemoryErrorTracker } from './errors';
 import { HealthChecker, HealthAggregator } from './health';
 import { SLIMonitor, AvailabilitySLI, LatencySLI, ErrorRateSLI, createStandardSLOs } from './sli-monitor';
 import { AlertManager, createStandardAlerts } from './alert-manager';
+import { StackbiltCloudExporter } from './stackbilt-exporter';
 
 // Convenience functions for quick setup
 
@@ -137,40 +142,69 @@ export function createMonitoring(config: {
   tracingSampling?: number;
   enableSLOs?: boolean;
   enableAlerting?: boolean;
+  /**
+   * Stackbilt hosted observability backend.
+   * When set, metrics/spans/logs flush to stackbilder.com/api/observe/ingest
+   * and override analyticsEngine/datadogApiKey exporters.
+   */
+  stackbilt?: {
+    endpoint?: string;
+    token: string;
+    flushInterval?: number;
+    maxBatchSize?: number;
+  };
 }) {
+  // If stackbilt hosted backend is configured, use the unified exporter
+  // for all three signal types (metrics + spans + logs).
+  const stackbiltExporter = config.stackbilt
+    ? new StackbiltCloudExporter({
+        service: config.service,
+        endpoint: config.stackbilt.endpoint,
+        token: config.stackbilt.token,
+        flushInterval: config.stackbilt.flushInterval,
+        maxBatchSize: config.stackbilt.maxBatchSize,
+      })
+    : null;
+
   // Create logger
   const logger = createLogger({
     service: config.service,
     minLevel: config.minLogLevel || 'info',
-    output: config.analyticsEngine
-      ? new CloudflareAnalyticsOutput(config.analyticsEngine, 'logs')
-      : new JSONOutput()
+    output: stackbiltExporter
+      ? stackbiltExporter
+      : config.analyticsEngine
+        ? new CloudflareAnalyticsOutput(config.analyticsEngine, 'logs')
+        : new JSONOutput()
   });
 
-  // Create metrics collector with Datadog support
-  const metricsExporter = config.datadogApiKey
-    ? new DatadogMetricsExporter(config.datadogApiKey)
-    : config.analyticsEngine
-    ? new CloudflareAnalyticsExporter(config.analyticsEngine, 'metrics')
-    : new ConsoleExporter();
+  // Create metrics collector — prefer stackbilt exporter when configured
+  const metricsExporter = stackbiltExporter
+    ? stackbiltExporter
+    : config.datadogApiKey
+      ? new DatadogMetricsExporter(config.datadogApiKey)
+      : config.analyticsEngine
+        ? new CloudflareAnalyticsExporter(config.analyticsEngine, 'metrics')
+        : new ConsoleExporter();
 
   const metrics = new MetricsCollector({
     service: config.service,
-    flushInterval: 30000, // 30 seconds
+    flushInterval: config.stackbilt?.flushInterval ?? 30000,
     export: metricsExporter
   });
 
   // Create business metrics tracker
   const businessMetrics = new BusinessMetrics(metrics);
 
-  // Create tracer
+  // Create tracer — use stackbilt exporter when configured
   const tracer = config.enableTracing !== false
     ? new Tracer({
         service: config.service,
         sampling: config.tracingSampling ?? 1.0,
-        export: config.analyticsEngine
-          ? new CloudflareTraceExporter(config.analyticsEngine, 'traces')
-          : new ConsoleTraceExporter()
+        export: stackbiltExporter
+          ? stackbiltExporter
+          : config.analyticsEngine
+            ? new CloudflareTraceExporter(config.analyticsEngine, 'traces')
+            : new ConsoleTraceExporter()
       })
     : null;
 
