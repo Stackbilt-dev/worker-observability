@@ -25,6 +25,18 @@ export interface TracerOptions {
 
 export interface SpanExporter {
   export(spans: TraceSpan[]): Promise<void>;
+  /**
+   * Optional: exporters that buffer internally can expose a flush() hook to
+   * be drained by Tracer.flush(). Critical for Cloudflare Workers where the
+   * isolate dies before a size-threshold auto-flush would fire.
+   */
+  flush?(): Promise<void>;
+}
+
+function hasExporterFlush(
+  exporter: SpanExporter | undefined
+): exporter is SpanExporter & { flush: () => Promise<void> } {
+  return typeof exporter?.flush === 'function';
 }
 
 export interface SpanContext {
@@ -244,17 +256,30 @@ export class Tracer {
   }
 
   /**
-   * Flush buffered spans
+   * Flush buffered spans.
+   *
+   * Drains the tracer's local buffer into the configured exporter AND then
+   * calls the exporter's own flush() if it exposes one. This matters on
+   * Cloudflare Workers, where the default exporter (StackbiltCloudExporter)
+   * buffers across requests and only POSTs at a size/byte threshold. In a
+   * low-volume isolate that threshold is rarely reached before eviction, so
+   * without the second flush call the spans die with the isolate. See
+   * worker-observability#7.
    */
   async flush(): Promise<void> {
-    if (this.buffer.length === 0) return;
+    if (this.buffer.length === 0 && !hasExporterFlush(this.options.export)) return;
 
     const spans = [...this.buffer];
     this.buffer = [];
 
     if (this.options.export) {
       try {
-        await this.options.export.export(spans);
+        if (spans.length > 0) {
+          await this.options.export.export(spans);
+        }
+        if (hasExporterFlush(this.options.export)) {
+          await this.options.export.flush();
+        }
       } catch (error) {
         console.error('Failed to export traces:', error);
         // Re-add spans to buffer on failure

@@ -18,6 +18,18 @@ export interface MetricsCollectorOptions {
 
 export interface MetricsExporter {
   export(metrics: MetricPoint[]): Promise<void>;
+  /**
+   * Optional: exporters that buffer internally can expose a flush() hook to
+   * be drained by MetricsCollector.flush(). Critical for Cloudflare Workers
+   * where the isolate dies before a size-threshold auto-flush would fire.
+   */
+  flush?(): Promise<void>;
+}
+
+function hasExporterFlush(
+  exporter: MetricsExporter | undefined
+): exporter is MetricsExporter & { flush: () => Promise<void> } {
+  return typeof exporter?.flush === 'function';
 }
 
 export class CloudflareAnalyticsExporter implements MetricsExporter {
@@ -330,17 +342,27 @@ export class MetricsCollector {
   }
 
   /**
-   * Flush metrics to exporter
+   * Flush metrics to exporter.
+   *
+   * Drains the collector's local buffer AND calls the exporter's own flush()
+   * if it exposes one. See worker-observability#7 for why the second call
+   * matters on Cloudflare Workers.
    */
   async flush(): Promise<void> {
-    if (this.buffer.length === 0) return;
+    const exporter = this.options.export;
+    if (this.buffer.length === 0 && !hasExporterFlush(exporter)) return;
 
     const metrics = [...this.buffer];
     this.buffer = [];
 
-    if (this.options.export) {
+    if (exporter) {
       try {
-        await this.options.export.export(metrics);
+        if (metrics.length > 0) {
+          await exporter.export(metrics);
+        }
+        if (hasExporterFlush(exporter)) {
+          await exporter.flush();
+        }
       } catch (error) {
         console.error('Failed to export metrics:', error);
         // Re-add metrics to buffer on failure
