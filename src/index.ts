@@ -56,12 +56,16 @@ export {
   CloudflareTraceExporter,
   ConsoleTraceExporter,
   tracingMiddleware,
-  trace
+  trace,
+  honoTracing,
+  getActiveSpan
 } from './tracing';
 export type {
   TracerOptions,
   SpanContext,
-  SpanExporter
+  SpanExporter,
+  HonoTracingMonitoring,
+  HonoTracingOptions
 } from './tracing';
 
 // Export error tracking utilities
