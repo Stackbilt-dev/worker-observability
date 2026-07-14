@@ -2,6 +2,13 @@
  * Distributed tracing utilities
  */
 
+// AsyncLocalStorage comes from node:async_hooks. Cloudflare Workers expose
+// it when the `nodejs_als` (or `nodejs_compat`) compat flag is set. We
+// import through a narrow ambient declaration instead of pulling @types/node
+// into the library — keeps the lib dep-free.
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-expect-error — node module types are not part of workers-types
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type {
   TraceSpan,
   SpanStatus,
@@ -9,6 +16,29 @@ import type {
   SpanLink
 } from './types';
 import type { Redactor } from './redact';
+
+// ── Active-span context (AsyncLocalStorage) ────────────────────────────────
+// Lets deep code create child spans without threading a parent through every
+// function signature. Requires the `nodejs_als` (or `nodejs_compat`) compat
+// flag in wrangler.toml — when the flag is off, ALS silently returns
+// undefined and getActiveSpan() degrades to a no-op. See worker-observability#4.
+
+let activeSpanStorage: AsyncLocalStorage<Span> | null = null;
+try {
+  activeSpanStorage = new AsyncLocalStorage<Span>();
+} catch {
+  // Runtime without async_hooks — ALS features are no-ops.
+  activeSpanStorage = null;
+}
+
+/**
+ * Get the Span associated with the currently-running request, if any.
+ * Returns undefined outside a `runWithSpan` scope, or when the Workers
+ * runtime doesn't support AsyncLocalStorage. Safe to call anywhere.
+ */
+export function getActiveSpan(): Span | undefined {
+  return activeSpanStorage?.getStore();
+}
 
 export interface TracerOptions {
   service: string;
@@ -158,6 +188,19 @@ export class Span {
       spanId: this.span.spanId
     };
   }
+
+  /**
+   * Start a child span on the same tracer. The child inherits this span's
+   * trace context as its parent. This is the ergonomic shortcut that saves
+   * writing `tracer.startSpan(name, { parent: rootSpan.getContext() })` at
+   * every call site. See worker-observability#3.
+   */
+  startChild(name: string, attributes?: Record<string, any>): Span {
+    return this.tracer.startSpan(name, {
+      parent: this.getContext(),
+      attributes,
+    });
+  }
 }
 
 export class Tracer {
@@ -295,6 +338,17 @@ export class Tracer {
     }
   }
 
+  /**
+   * Run a function with the given span as the "active span" for
+   * AsyncLocalStorage-based context. Calls to getActiveSpan() inside `fn`
+   * (or async work it starts) will return this span. Falls through as an
+   * identity wrapper when ALS is unavailable.
+   */
+  runWithSpan<T>(span: Span, fn: () => T): T {
+    if (!activeSpanStorage) return fn();
+    return activeSpanStorage.run(span, fn);
+  }
+
   private generateTraceId(): string {
     return crypto.randomUUID().replace(/-/g, '');
   }
@@ -324,6 +378,9 @@ class NoOpSpan extends Span {
   end(): void {}
   getContext(): SpanContext {
     return { traceId: '', spanId: '' };
+  }
+  startChild(): Span {
+    return this;
   }
 }
 
@@ -370,6 +427,127 @@ export function tracingMiddleware(tracer: Tracer) {
       throw error;
     } finally {
       span.end();
+    }
+  };
+}
+
+// ── Hono-aware tracing helper ──────────────────────────────────────────────
+// Batteries-included middleware that centralizes the root-span/child-span
+// lifecycle pattern every dogfood worker was rewriting. See #3.
+
+/**
+ * Monitoring bundle shape accepted by honoTracing — only the pieces we
+ * need. Keeps the helper decoupled from the full createMonitoring surface.
+ */
+export interface HonoTracingMonitoring {
+  tracer?: Tracer;
+  metrics?: { flush(): Promise<void> };
+}
+
+export interface HonoTracingOptions {
+  /**
+   * Return true to skip tracing for a request (e.g. health checks, static
+   * assets). Defaults to tracing everything.
+   */
+  skip?: (c: any) => boolean;
+
+  /**
+   * Extra attributes to attach to the root span. Called once per request
+   * with the Hono Context — useful for route patterns, tenant IDs, etc.
+   */
+  attributes?: (c: any) => Record<string, any>;
+
+  /**
+   * Override the root-span name. Default: `${method} ${pathname}`.
+   */
+  spanNamer?: (c: any) => string;
+
+  /**
+   * Hono variable key used to publish the root span to handlers.
+   * Default: `'rootSpan'`. Handlers can read with `c.get('rootSpan')`.
+   */
+  contextKey?: string;
+}
+
+/**
+ * Hono-aware tracing middleware. Wraps each request in a root span,
+ * records HTTP attributes, recordError() on thrown exceptions, setStatus
+ * on 5xx responses, publishes the root span to `c.get('rootSpan')` and
+ * makes it the AsyncLocalStorage active span for downstream `getActiveSpan()`
+ * callers, and flushes tracer+metrics via `ctx.waitUntil` so ingest
+ * doesn't block the response.
+ *
+ * ```ts
+ * import { honoTracing } from '@stackbilt/worker-observability';
+ *
+ * app.use('*', honoTracing(obs, { skip: (c) => c.req.path === '/health' }));
+ *
+ * // Downstream handlers:
+ * const child = c.get('rootSpan')?.startChild('scaffold.classify');
+ * // ...or from deep code without threading:
+ * const child = getActiveSpan()?.startChild('oracle.inference');
+ * ```
+ */
+export function honoTracing(
+  monitoring: HonoTracingMonitoring | null | undefined,
+  options: HonoTracingOptions = {},
+) {
+  const contextKey = options.contextKey ?? 'rootSpan';
+
+  return async (c: any, next: () => Promise<void>) => {
+    const tracer = monitoring?.tracer;
+    if (!tracer) return next();
+    if (options.skip?.(c)) return next();
+
+    const url = new URL(c.req.url);
+    const parentContext = tracer.extract(c.req.raw.headers);
+    const name = options.spanNamer ? options.spanNamer(c) : `${c.req.method} ${url.pathname}`;
+
+    const baseAttrs: Record<string, any> = {
+      'http.method': c.req.method,
+      'http.target': url.pathname,
+      'http.host': url.host,
+      'http.scheme': url.protocol.replace(':', ''),
+      'http.user_agent': c.req.header('user-agent'),
+    };
+    const extraAttrs = options.attributes?.(c) ?? {};
+
+    const span = tracer.startSpan(name, {
+      parent: parentContext || undefined,
+      attributes: { ...baseAttrs, ...extraAttrs },
+    });
+
+    c.set(contextKey, span);
+    c.set('traceId', span.getContext().traceId);
+
+    try {
+      await tracer.runWithSpan(span, async () => {
+        try {
+          await next();
+          span.setAttributes({ 'http.status_code': c.res?.status });
+          if (c.res && c.res.status >= 500) {
+            span.setStatus('error');
+          }
+        } catch (err) {
+          span.recordError(err as Error);
+          span.setStatus('error');
+          throw err;
+        }
+      });
+    } finally {
+      span.end();
+      // Fire-and-forget flush — don't block the response. Safe no-op if
+      // executionCtx isn't present (e.g., direct tests).
+      const ctx = c.executionCtx as { waitUntil?: (p: Promise<unknown>) => void } | undefined;
+      const flushPromise = Promise.allSettled([
+        tracer.flush(),
+        monitoring?.metrics?.flush() ?? Promise.resolve(),
+      ]);
+      if (ctx?.waitUntil) {
+        ctx.waitUntil(flushPromise);
+      } else {
+        await flushPromise;
+      }
     }
   };
 }
